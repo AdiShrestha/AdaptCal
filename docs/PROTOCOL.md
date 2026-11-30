@@ -1,6 +1,6 @@
 # AdaptCal protocol: data, corruption, models, training and calibration
 
-Version 0.2 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
+Version 0.3 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
 model is evaluated on held-out test images. A rule may change only through a dated entry in the change log at the end,
 made before that point.
 
@@ -86,8 +86,24 @@ not fit in memory.
   released corrupted test sets: identical parameter tables, and a per-corruption mean absolute difference from clean
   within ±10 % of the reference.
 
-Corruption lists per task are copied verbatim from the API into the manifest. *(Lists for TissueMNIST and OrganAMNIST to
-be confirmed against the API; see change log.)*
+Corruption lists per task are copied verbatim from the API into the manifest. The API (`medmnistc` 0.1.0) defines sets
+for all seven tasks: 8 corruptions for TissueMNIST and 13 for OrganAMNIST, plus the published sets for the others.
+
+**Conversion environment (part of the method).** The API is used exactly as published, never patched or reimplemented.
+That fixes three properties of the environment, all recorded in the manifest:
+- Its motion-blur corruption (used by PathMNIST, BloodMNIST, DermaMNIST, RetinaMNIST and OCTMNIST) calls ImageMagick
+  through Wand. ImageMagick **7.1.2-36** is installed and held at that version. The blur angle is drawn from NumPy (and so
+  covered by the per-call seed); the ImageMagick operation itself is a deterministic convolution, run with
+  `MAGICK_THREAD_LIMIT=1`.
+- The same corruption decodes images with `numpy.fromstring`, which newer NumPy releases reject, so the conversion
+  environment pins NumPy **2.2.6** (the model code uses its own environment).
+- Gaussian blur (TissueMNIST, OrganAMNIST) and gamma correction (OrganAMNIST) call torchvision's image functions, so
+  torch and torchvision are pinned in the conversion environment and run with one thread.
+
+**Known property of the published API:** impulse (salt-and-pepper) noise is drawn from a fixed internal seed
+(`numpy.random.default_rng(99999)`), so at a given severity every image receives the same noise mask. The per-call seed
+does not affect it. This is kept as published, because it is how the reference benchmark is defined, and it is
+disclosed as a limitation (corruptions of this type are correlated across images).
 
 ## 5. Artefact format
 
@@ -133,7 +149,9 @@ hash. Resolutions: 0, 1e-6, 1e-3. The rate is also reported for clean evaluation
 
 ### 7.2 Rebuild guarantee
 `python -m adaptcal_data build` followed by `python -m adaptcal_data verify` recomputes every SHA-256 from the official
-inputs in a pinned environment. A second build must reproduce every digest exactly.
+inputs in a pinned environment. A second build must reproduce every digest exactly. Byte-identical reproduction by a
+third party requires the same conversion environment (`envs/convert.lock`) **and** the same ImageMagick version. `verify`
+reports any version difference before comparing digests.
 
 ### 7.3 `MANIFEST.json`
 Inputs (URL, publisher MD5, SHA-256, bytes), outputs (SHA-256, bytes, rows, columns, per-split per-class counts,
@@ -248,3 +266,7 @@ Descriptors that are constant on a task's training rows are removed, together wi
 - 0.2 (2026-11-30, before any code or data existed): fixed the learning-rate multiplier formula, early-stopping
   evaluation steps and tie rule, incomplete-batch handling (dropped) and mask-token handling; defined the near-duplicate
   rate exactly (§6).
+- 0.3 (2026-11-30, before any image was converted): confirmed the TissueMNIST and OrganAMNIST corruption sets in the
+  API; recorded the conversion-environment requirements (ImageMagick 7.1.2-36, NumPy 2.2.6, torch/torchvision, single
+  threads) and the API's fixed-seed impulse noise (§4); made byte-identical rebuilds conditional on the ImageMagick
+  version (§7.2).
