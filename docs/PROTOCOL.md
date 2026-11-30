@@ -1,6 +1,6 @@
 # AdaptCal protocol: data, corruption, models, training and calibration
 
-Version 0.3 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
+Version 0.4 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
 model is evaluated on held-out test images. A rule may change only through a dated entry in the change log at the end,
 made before that point.
 
@@ -65,10 +65,10 @@ Every image, clean or corrupted and from any split, goes through one resampler:
 PIL.Image.fromarray(img_uint8).resize((64, 64), resample=PIL.Image.Resampling.BOX)  # area averaging
 ```
 
-Source images are the official 224×224 releases. Grey images are 2-D (`mode "L"`), RGB images are H×W×3. If the
-corruption library returns a non-uint8 array, it is converted with `np.clip(np.rint(x), 0, 255).astype(np.uint8)`
-before resampling. The 224 px files are read by streaming, keeping only the selected indices, because whole arrays do
-not fit in memory.
+Source images are the official 224×224 releases. Grey images are 2-D (`mode "L"`), RGB images are H×W×3. Corrupted
+images must be uint8 within [0, 255] (asserted, as in the corruption library's own reference generator); any other
+output aborts the build. The 224 px files are read by streaming, keeping only the selected indices, because whole
+arrays do not fit in memory.
 
 ## 4. Corruption protocol (evaluation images only)
 
@@ -79,8 +79,14 @@ not fit in memory.
   Severity *k* ∈ {1..5} of base image *j* uses corruption `C_d[(j + k − 1) mod |C_d|]`, where `C_d` is the task's
   ordered corruption list. Each (corruption, severity) cell then holds about *n*/|C_d| images, and each image sees five
   different corruptions whenever |C_d| ≥ 5.
-- **Per-call seed:** `int.from_bytes(sha256(f"{d}|{i}|{corruption}|{k}").digest()[:4], "little")`, applied to every
-  random source the API uses (NumPy global and generator state, Python `random`, and any library-specific seed).
+- **Per-call seed:** `s = int.from_bytes(sha256(f"{d}|{i}|{corruption}|{k}").digest()[:4], "little")`, applied before
+  **every** corruption call to every random source the API uses: `numpy.random.seed(s)`, `random.seed(s)`,
+  `torch.manual_seed(s)`, and the corruption object's own generator, `corruptor.rng = numpy.random.default_rng(s)`.
+- **Calling convention** (identical to the API's reference generator): each 224 px image is converted with PIL
+  `convert('RGB')` (grey replicated to three channels), then corrupted with `corruptor.apply(img, k − 1)`. **The API
+  indexes severities 0–4**, so protocol severity *k* = 1..5 maps to API index *k* − 1. Outputs of grey tasks (OCTMNIST,
+  TissueMNIST, OrganAMNIST) are converted back with PIL `convert('L')`, an exact inverse for unmodified grey pixels,
+  and then rendered (§3).
 - Corrupted images are **never** used for training, tuning, early stopping, temperature fitting or model selection.
 - **Fidelity check:** for RetinaMNIST and one other small task, compare API output statistics with the officially
   released corrupted test sets: identical parameter tables, and a per-corruption mean absolute difference from clean
@@ -100,10 +106,10 @@ That fixes three properties of the environment, all recorded in the manifest:
 - Gaussian blur (TissueMNIST, OrganAMNIST) and gamma correction (OrganAMNIST) call torchvision's image functions, so
   torch and torchvision are pinned in the conversion environment and run with one thread.
 
-**Known property of the published API:** impulse (salt-and-pepper) noise is drawn from a fixed internal seed
-(`numpy.random.default_rng(99999)`), so at a given severity every image receives the same noise mask. The per-call seed
-does not affect it. This is kept as published, because it is how the reference benchmark is defined, and it is
-disclosed as a limitation (corruptions of this type are correlated across images).
+**Impulse noise.** At a fixed severity, the API draws the salt-and-pepper mask from the corruption object's own
+generator, which its reference generator sets once per dataset and shares across images. Here that generator is set
+per call from the per-call seed, so every image receives its own reproducible mask. (The API's fixed internal seed
+applies only to its augmentation mode, which is not used here.)
 
 ## 5. Artefact format
 
@@ -270,3 +276,7 @@ Descriptors that are constant on a task's training rows are removed, together wi
   API; recorded the conversion-environment requirements (ImageMagick 7.1.2-36, NumPy 2.2.6, torch/torchvision, single
   threads) and the API's fixed-seed impulse noise (§4); made byte-identical rebuilds conditional on the ImageMagick
   version (§7.2).
+- 0.4 (2026-11-30, before any image was converted): **corrects 0.3**: the fixed impulse-noise seed applies only to the
+  API's augmentation mode; at fixed severities the mask comes from the corruption object's generator, now seeded per
+  call. Pinned the calling convention (RGB conversion, grey restored with `convert('L')`, API severity index *k* − 1)
+  and the full list of seeded random sources (§4). Corruption outputs must be uint8 (asserted, not converted; §3).
