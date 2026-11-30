@@ -143,13 +143,12 @@ def cmd_audit(args, out: str) -> int:
 def cmd_fidelity(args, out: str) -> int:
     from adaptcal_data import build, fidelity
 
-    manifest = _load_manifest(out)
-    results = manifest.setdefault("fidelity", {})
     ok = True
     for name in args.datasets or ("retina", "breast"):
         task = fidelity.BREAST if name in ("breast", "breastmnist") else datasets.get(name)
         res = fidelity.check(task, args.cache, log=lambda m: print(m, flush=True))
-        results[task.flag] = res
+        manifest = _load_manifest(out)  # re-read: builds may have updated it meanwhile
+        manifest.setdefault("fidelity", {})[task.flag] = res
         ok &= res["passed"]
         print(f"{task.flag}: {'passed' if res['passed'] else 'FAILED'}", flush=True)
         build.dump_json(manifest, _manifest_path(out))
