@@ -19,16 +19,71 @@ from adaptcal.descriptors import descriptors
 PIXEL = re.compile(r"^px_r(\d{2})_c(\d{2})_k(\d)$")
 SIZE = 64
 
-# Features constant on each task's training rows (filled from the training rows of the built artefacts).
+# Features constant on each task's training rows (computed from the training rows of the built artefacts).
 DROP: dict[str, tuple[str, ...]] = {
-    "path": (),
-    "derma": (),
-    "blood": (),
-    "retina": (),
-    "oct": (),
-    "tissue": (),
-    "organa": (),
-    "blood_s0": (),
+    "path": (
+        "hc_grad_08",
+        "hc_grad_09",
+        "hc_grad_10",
+        "hc_grad_11",
+    ),
+    "derma": (
+        "hc_grad_06",
+        "hc_grad_07",
+        "hc_grad_08",
+        "hc_grad_09",
+        "hc_grad_10",
+        "hc_grad_11",
+    ),
+    "blood": (
+        "hc_grad_06",
+        "hc_grad_07",
+        "hc_grad_08",
+        "hc_grad_09",
+        "hc_grad_10",
+        "hc_grad_11",
+        "hc_hist2_00",
+        "hc_hist2_01",
+        "hc_hist2_02",
+        "hc_hist2_03",
+        "hc_hist2_04",
+    ),
+    "retina": (
+        "hc_grad_10",
+        "hc_grad_11",
+    ),
+    "oct": (
+        "hc_grad_09",
+        "hc_grad_10",
+        "hc_grad_11",
+    ),
+    "tissue": (
+        "hc_grad_05",
+        "hc_grad_06",
+        "hc_grad_07",
+        "hc_grad_08",
+        "hc_grad_09",
+        "hc_grad_10",
+        "hc_grad_11",
+    ),
+    "organa": (
+        "hc_grad_09",
+        "hc_grad_10",
+        "hc_grad_11",
+    ),
+    "blood_s0": (
+        "hc_grad_06",
+        "hc_grad_07",
+        "hc_grad_08",
+        "hc_grad_09",
+        "hc_grad_10",
+        "hc_grad_11",
+        "hc_hist2_00",
+        "hc_hist2_01",
+        "hc_hist2_02",
+        "hc_hist2_03",
+        "hc_hist2_04",
+    ),
 }
 
 
