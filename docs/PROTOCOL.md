@@ -1,6 +1,6 @@
 # AdaptCal protocol: data, corruption, models, training and calibration
 
-Version 0.1 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
+Version 0.2 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
 model is evaluated on held-out test images. A rule may change only through a dated entry in the change log at the end,
 made before that point.
 
@@ -116,8 +116,13 @@ pyarrow version is pinned and its `created_by` string recorded, so two builds pr
 
 All official images of each task are rendered to 64 px and hashed (SHA-256 of the uint8 bytes). A base image is
 **ineligible for every evaluation allocation** if its clean rendering is byte-identical to any other image of the same
-task in any split. Counts of excluded images, and near-duplicate rates between each study's training/selection rows and
-its evaluation rows, are reported in the manifest.
+task in any split. Counts of excluded images are reported in the manifest.
+
+**Near-duplicate rates** are reported per artefact, as the share of evaluation rows (all six versions) whose quantised
+pixel vector also occurs among the artefact's training + model-selection rows. Each pixel column *j* is divided by its
+inter-quartile range over the training + model-selection rows (1 where that range is 0), multiplied by the resolution
+*r* and rounded (no rounding at *r* = 0, i.e. exact bytes). The rows are then hashed with a fixed 64-bit column-mixing
+hash. Resolutions: 0, 1e-6, 1e-3. The rate is also reported for clean evaluation rows only.
 
 ## 7. Package outputs
 
@@ -177,14 +182,20 @@ parameters receive gradients and whether temperature scaling is applied.
 - AdamW (β = 0.9, 0.999; ε = 1e-8). Weight decay 0.05 on weight matrices and convolution kernels (head weight, LoRA A,
   backbone matrices under `full_ft`); 0 on biases, LayerNorm parameters, layer-scale, CLS token, positional embeddings
   and LoRA B.
-- Schedule: linear warm-up over the first 75 steps, then cosine decay to 0 at step 1,500 (defined against 1,500 steps
-  even when early stopping ends training sooner).
-- Batch 32, drawn without replacement from a per-epoch seeded shuffle of the inner-training rows.
+- Schedule, with 1-based optimiser step *t* = 1..1,500: multiplier *t*/75 for *t* ≤ 75, then
+  0.5·(1 + cos(π·(*t* − 75)/1,425)), reaching 0 at *t* = 1,500. It is defined against 1,500 steps even when early
+  stopping ends training sooner.
+- Batch 32, drawn without replacement from a per-epoch seeded shuffle of the inner-training rows. The incomplete final
+  batch of each epoch is dropped, so every optimiser step sees exactly 32 images (at most 48,000 image passes per run).
+  Each epoch reshuffles, so no row is systematically excluded.
+- The unused mask token of the pretrained checkpoint is loaded but never trained (no gradient, not in any optimiser
+  group) in every variant, including full fine-tuning.
 - **Inner hold-out:** 15 % of the training rows, stratified by class with a seeded generator. Every class with ≥ 2 rows
   contributes ≥ 1 row to the hold-out and keeps ≥ 1 for training; a class with a single row stays in training. The
   hold-out uses clean training images only.
-- Every 100 steps, compute hold-out NLL (T = 1); keep the parameters with the lowest NLL; stop after 3 consecutive
-  evaluations without improvement or at 1,500 steps; restore the best parameters.
+- At steps 100, 200, …, 1,500 (never at step 0), compute hold-out NLL (T = 1). An evaluation improves only if its NLL
+  is strictly lower than the best so far. Keep the parameters of the best evaluation; stop after 3 consecutive
+  evaluations without improvement, or after the evaluation at step 1,500; restore the best parameters.
 
 ## 12. Temperature scaling
 
@@ -234,3 +245,6 @@ Descriptors that are constant on a task's training rows are removed, together wi
 
 ## Change log
 - 0.1 (2026-11-30): initial protocol.
+- 0.2 (2026-11-30, before any code or data existed): fixed the learning-rate multiplier formula, early-stopping
+  evaluation steps and tie rule, incomplete-batch handling (dropped) and mask-token handling; defined the near-duplicate
+  rate exactly (§6).
