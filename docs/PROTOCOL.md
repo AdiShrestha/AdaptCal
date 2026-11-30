@@ -1,0 +1,236 @@
+# AdaptCal protocol: data, corruption, models, training and calibration
+
+Version 0.1 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
+model is evaluated on held-out test images. A rule may change only through a dated entry in the change log at the end,
+made before that point.
+
+---
+
+## 1. Tasks
+
+Seven MedMNIST+ multiclass tasks, each using its **official label set** (class indices 0..K−1 as published):
+
+| Task id | MedMNIST+ dataset | Modality | Channels | K |
+|---|---|---|---|---|
+| `path` | PathMNIST | colorectal histology (H&E) | RGB | 9 |
+| `derma` | DermaMNIST (leakage-corrected partitions if their licence and semantics verify; otherwise official, disclosed) | dermatoscopy | RGB | 7 |
+| `blood` | BloodMNIST | peripheral blood smear | RGB | 8 |
+| `retina` | RetinaMNIST | colour fundus (diabetic-retinopathy grade 0–4, treated as nominal) | RGB | 5 |
+| `oct` | OCTMNIST | retinal OCT | grey | 4 |
+| `tissue` | TissueMNIST | kidney-cortex microscopy | grey | 8 |
+| `organa` | OrganAMNIST | abdominal CT, axial | grey | 11 |
+
+Counts, label names, licences and checksums are read from the `medmnist` package `INFO` dictionary and recorded in the
+manifest (§7.3). Labels are stored as int64 class indices.
+
+## 2. Partitions and subset selection
+
+Notation: for task *d*, official split *s* ∈ {train, val, test}, *i* = 0-based index into the official arrays of that
+split, *y_i* its label.
+
+**Hash order.** `h(tag, d, i) = sha256("adaptcal|{tag}|{d}|{i}")` as a lowercase hex string, where *d* is the MedMNIST
+flag name (for example `bloodmnist`). Sorting by *h* gives a fixed pseudo-random order that does not depend on any
+library's random generator.
+
+**Stratified quota** `quota(N, n_0..n_{K−1})` for a target total *N* over classes with eligible counts *n_k*
+(*n* = Σ *n_k*):
+1. If *N* ≥ *n*, take everything.
+2. Otherwise *q_k* = ⌊*N n_k / n*⌋, raised to 1 for every class with *n_k* ≥ 1 and capped at *n_k*.
+3. If Σ *q_k* < *N*, add one at a time to the class with the largest fractional remainder *N n_k / n − ⌊N n_k / n⌋*
+   among classes with *q_k* < *n_k* (ties: lower class index).
+4. If Σ *q_k* > *N*, remove one at a time from the class with the smallest fractional remainder among classes with
+   *q_k* > 1 (ties: higher class index).
+
+Within each class, take the first *q_k* images in hash order.
+
+| Allocation | Source | Tag | Size | Notes |
+|---|---|---|---|---|
+| training | official train | `fit` | min(1,999, \|train\|) | every class present |
+| model selection | official val | `sel` | min(1,000, \|val\|) | every class present |
+| evaluation, half A | official test (eligible, §6) | `test` | N_A = min(300, ⌊\|eligible\| / 2⌋) | first q^A_k per class in hash order; every class present |
+| evaluation, half B (reserve) | official test (eligible) | `test` | N_B = min(500, \|eligible\| − N_A) | the next q^B_k per class, disjoint from A; every class present |
+| engineering rehearsal (BloodMNIST only) | official train minus the training allocation and minus duplicate-excluded images | `s0fit`, `s0sel`, `s0test` | 1,999 / 500 / 300 | drawn in that order, mutually disjoint |
+
+If any class has fewer than two eligible test images, or any allocation would miss a class, the build stops with an
+error instead of silently changing the protocol.
+
+**Image identifiers.** `image_uid = "{official_split}-{i:06d}"` (for example `train-000123`). All six versions of a
+test image (§4) share their base image's identifier.
+
+## 3. Rendering
+
+Every image, clean or corrupted and from any split, goes through one resampler:
+
+```python
+PIL.Image.fromarray(img_uint8).resize((64, 64), resample=PIL.Image.Resampling.BOX)  # area averaging
+```
+
+Source images are the official 224×224 releases. Grey images are 2-D (`mode "L"`), RGB images are H×W×3. If the
+corruption library returns a non-uint8 array, it is converted with `np.clip(np.rint(x), 0, 255).astype(np.uint8)`
+before resampling. The 224 px files are read by streaming, keeping only the selected indices, because whole arrays do
+not fit in memory.
+
+## 4. Corruption protocol (evaluation images only)
+
+- **Library:** the MedMNIST-C corruption API, with its dataset-specific corruption list and severity parameters,
+  applied at 224×224 before resampling to 64 px.
+- **Versions per test image:** severity 0 (clean, corruption `none`) and severities 1–5.
+- **Balanced rotation:** within each evaluation allocation, rank base images by `h("rot", d, i)` to get *j* = 0, 1, ….
+  Severity *k* ∈ {1..5} of base image *j* uses corruption `C_d[(j + k − 1) mod |C_d|]`, where `C_d` is the task's
+  ordered corruption list. Each (corruption, severity) cell then holds about *n*/|C_d| images, and each image sees five
+  different corruptions whenever |C_d| ≥ 5.
+- **Per-call seed:** `int.from_bytes(sha256(f"{d}|{i}|{corruption}|{k}").digest()[:4], "little")`, applied to every
+  random source the API uses (NumPy global and generator state, Python `random`, and any library-specific seed).
+- Corrupted images are **never** used for training, tuning, early stopping, temperature fitting or model selection.
+- **Fidelity check:** for RetinaMNIST and one other small task, compare API output statistics with the officially
+  released corrupted test sets: identical parameter tables, and a per-corruption mean absolute difference from clean
+  within ±10 % of the reference.
+
+Corruption lists per task are copied verbatim from the API into the manifest. *(Lists for TissueMNIST and OrganAMNIST to
+be confirmed against the API; see change log.)*
+
+## 5. Artefact format
+
+One Parquet file per task and allocation set:
+
+| Column | Type | Content |
+|---|---|---|
+| `image_uid` | string | §2 |
+| `split` | string | `train` / `val` / `test` (the role in this artefact) |
+| `label` | int64 | official class index |
+| `px_r{RR}_c{CC}_k{C}` | uint8 | 64×64×{1, 3} pixels; RR, CC = 00..63, C = channel; columns ordered row-major, then channel (lexicographic order of the zero-padded names gives the same order) |
+
+No other column is stored. In particular, corruption type and severity are **not** in the image table, so no model can
+condition on them. Row order: train rows, then val rows, then test rows; ascending `image_uid` within a split; test
+rows ordered by `image_uid`, then severity 0..5.
+
+**Strata side-car** `<artefact stem>_rowmeta.csv` (UTF-8, `\n` line endings, header row): `row` (**1-based** row number
+in the Parquet file), `image_uid`, `split`, `official_split`, `official_index`, `label`, `corruption`, `severity`,
+`allocation`.
+
+**Writer settings:** `pyarrow.parquet.write_table(..., compression="zstd", compression_level=9, row_group_size=1024,
+use_dictionary=False, write_statistics=False)`. Tables are built directly from Arrow arrays, with no pandas metadata. The
+pyarrow version is pinned and its `created_by` string recorded, so two builds produce byte-identical files.
+
+## 6. Duplicate audit
+
+All official images of each task are rendered to 64 px and hashed (SHA-256 of the uint8 bytes). A base image is
+**ineligible for every evaluation allocation** if its clean rendering is byte-identical to any other image of the same
+task in any split. Counts of excluded images, and near-duplicate rates between each study's training/selection rows and
+its evaluation rows, are reported in the manifest.
+
+## 7. Package outputs
+
+### 7.1 Files
+- `adaptcal_<flag>_64_s1.parquet` and `_s1_rowmeta.csv`: training, model selection, half A (× 6 versions).
+- `adaptcal_<flag>_64_b.parquet` and `_b_rowmeta.csv`: training, model selection, half B (× 6 versions).
+- `adaptcal_bloodmnist_64_s0.parquet` and `_s0_rowmeta.csv`: the rehearsal partition (§2).
+
+### 7.2 Rebuild guarantee
+`python -m adaptcal_data build` followed by `python -m adaptcal_data verify` recomputes every SHA-256 from the official
+inputs in a pinned environment. A second build must reproduce every digest exactly.
+
+### 7.3 `MANIFEST.json`
+Inputs (URL, publisher MD5, SHA-256, bytes), outputs (SHA-256, bytes, rows, columns, per-split per-class counts,
+`created_by`), the environment (Python and every library version), the selection parameters, corruption lists and
+parameters, the duplicate audit, fidelity-check results and the SHA-256 of the allocation table.
+
+---
+
+## 8. Model input pipeline (identical for every variant)
+
+1. Rebuild uint8 images (N, 64, 64, C) from the `px_*` columns by parsing their names. Positions absent from the table
+   (constant on training rows) are filled with 0, identically for training and inference rows.
+2. float32 / 255, layout (N, C, 64, 64).
+3. **Training augmentation only** (seeded): 4-pixel reflect padding and a random 64×64 crop. Random horizontal flip
+   (p = 0.5) **only for RGB tasks** (pathology, dermatoscopy, blood, fundus). Grey tasks get crop only, which protects
+   laterality: OrganAMNIST has left/right classes, and chest-like anatomy must not be mirrored.
+4. Resize to 112×112 (bilinear, `antialias=False`, `align_corners=False`) for an 8×8 grid of 14-pixel patches.
+5. Replicate grey to three channels. Normalise with ImageNet mean (0.485, 0.456, 0.406) and std (0.229, 0.224, 0.225).
+
+## 9. Backbone
+
+DINOv2 ViT-S/14 (`facebook/dinov2-small`, `model.safetensors`, Apache-2.0, SHA-256 pinned in
+`scripts/fetch_weights.py`): width 384, depth 12, 6 heads, MLP 1,536, learned layer-scale, LayerNorm ε = 1e-6, GELU, no
+register tokens. A compact PyTorch module uses the same parameter names as the reference `Dinov2Model` (separate query,
+key and value projections). Positional embeddings are interpolated once, at build time, from the pretrained grid to 8×8,
+with the reference implementation's interpolation. A reference check must show max |Δ| < 1e-5 against the reference
+implementation's CLS output on 16 random 112 px images. **Head input:** final-LayerNorm CLS token concatenated with the
+mean of the 64 patch tokens (768 values) → linear layer → K logits.
+
+## 10. Adaptation variants
+
+| Variant | Trainable parameters | Temperature scaling | Learning rates (one is chosen per task on model-selection data) |
+|---|---|---|---|
+| `lora` | LoRA on the query and value projections of all 12 blocks (r = 8, α = 16, dropout 0; A Kaiming-uniform, B zeros; update (α/r)·BA) + head | yes | 1e-4, 3e-4, 1e-3 |
+| `lora_no_ts` | as `lora` | no (T = 1) | 1e-4, 3e-4, 1e-3 |
+| `head_only` (linear probe) | head only; frozen backbone run without gradients | yes | 1e-3, 3e-3, 1e-2 |
+| `full_ft` | every backbone parameter + head; layer-wise LR decay 0.75 (block *b* = 0..11 gets lr·0.75^(12−b); patch and positional embeddings and CLS token get lr·0.75^13; final norm and head get lr) | yes | 1e-5, 3e-5, 1e-4 |
+| `bitfit` | every bias and LayerNorm weight/bias of the backbone + head (layer-scale frozen) | yes | 1e-4, 3e-4, 1e-3 |
+
+All variants run **the same training loop** (§11), including augmentation and early stopping. They differ only in which
+parameters receive gradients and whether temperature scaling is applied.
+
+## 11. Optimisation
+
+- Loss: cross-entropy on K logits, **no class weights, no label smoothing**.
+- AdamW (β = 0.9, 0.999; ε = 1e-8). Weight decay 0.05 on weight matrices and convolution kernels (head weight, LoRA A,
+  backbone matrices under `full_ft`); 0 on biases, LayerNorm parameters, layer-scale, CLS token, positional embeddings
+  and LoRA B.
+- Schedule: linear warm-up over the first 75 steps, then cosine decay to 0 at step 1,500 (defined against 1,500 steps
+  even when early stopping ends training sooner).
+- Batch 32, drawn without replacement from a per-epoch seeded shuffle of the inner-training rows.
+- **Inner hold-out:** 15 % of the training rows, stratified by class with a seeded generator. Every class with ≥ 2 rows
+  contributes ≥ 1 row to the hold-out and keeps ≥ 1 for training; a class with a single row stays in training. The
+  hold-out uses clean training images only.
+- Every 100 steps, compute hold-out NLL (T = 1); keep the parameters with the lowest NLL; stop after 3 consecutive
+  evaluations without improvement or at 1,500 steps; restore the best parameters.
+
+## 12. Temperature scaling
+
+One scalar *T* minimising the hold-out mean NLL of softmax(z/T), searched over u = log T ∈ [−3, 3] by golden-section
+search in float64 (tolerance 1e-6 in u, at most 200 iterations; deterministic, no external optimiser). `lora_no_ts`
+uses T = 1.
+
+## 13. Predictions and the run interface
+
+Each variant runs as `python source/arm_<variant>.py <request.json>`. The request names a training table (`sample_id`,
+`target` = class index, features), an inference table (`sample_id`, features), the ordered feature names, the variant
+configuration, the seed, the number of classes K, the threads/device setting and an output folder. The script writes
+`predictions.parquet` with exactly `sample_id, p_0, …, p_{K−1}` in float64: computed as softmax(z/T) in float64 via
+log-softmax, finite, in [0, 1], each row summing to 1 within 1e-9, rows aligned to class indices. It also writes
+`diagnostics.json` (T, best step, steps run, hold-out NLL before and after scaling, row counts, thread count, wall time,
+library versions). Any NaN, Inf, empty class, out-of-range probability or exception aborts the run **without** writing
+partial predictions.
+
+## 14. Classical reference
+
+Tuned gradient boosting and multinomial logistic regression on (i) the raw pixels and (ii) pixels plus per-image
+descriptors computed independently for each image (no statistics across images, no randomness):
+- per channel: mean, std, skewness, kurtosis, 5/25/50/75/95th percentiles; 16-bin histogram on fixed [0, 256) edges;
+- Sobel gradient-magnitude histogram (12 bins, fixed edges) on the channel-mean image;
+- uniform LBP (8 neighbours, radius 1) histogram, 10 bins;
+- GLCM on the channel-mean image quantised to 8 levels (⌊g/32⌋), distances {1, 2} × angles {0°, 45°, 90°, 135°},
+  symmetric and normalised: contrast, homogeneity, energy (√ASM) and correlation (defined as 1 when either marginal
+  standard deviation is 0);
+- for RGB, mean chromaticity r/(r+g+b), g/(…), b/(…).
+
+Descriptors that are constant on a task's training rows are removed, together with constant pixels.
+
+## 15. Determinism and numerics
+
+- Seeds: Python `random`, NumPy and torch seeded from the request seed; independent streams (hold-out split, batch
+  order, augmentation, head and LoRA initialisation) derived with `numpy.random.SeedSequence(seed).spawn(...)`.
+- `torch.use_deterministic_algorithms(True)`, a fixed intra-op thread count for the whole programme,
+  `torch.set_num_interop_threads(1)`, CPU only.
+- Running the same request twice must give bit-identical predictions. If CPU kernels make that impossible at the chosen
+  thread count, max |Δp| < 1e-6 is required and documented.
+
+## 16. What is never done
+- No training, tuning, early stopping or temperature fitting on corrupted images, on model-selection images or on test
+  images.
+- No learning-rate search beyond the three fixed values per variant.
+- No inspection of test-set predictions or labels before the analysis plan is final.
+
+## Change log
+- 0.1 (2026-11-30): initial protocol.
