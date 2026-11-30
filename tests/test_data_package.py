@@ -242,3 +242,17 @@ def test_every_corruption_deterministic_uint8(flag):
             s = selection.call_seed(flag, 0, name, k)
             x, y = corrupt.apply(flag, img, name, k, s), corrupt.apply(flag, img, name, k, s)
             assert x.dtype == np.uint8 and x.shape == img.shape and np.array_equal(x, y), (flag, name, k)
+
+
+# ---------------------------------------------------------------- task table vs the medmnist package
+
+def test_task_table_matches_medmnist_info():
+    info = pytest.importorskip("medmnist.info").INFO
+    from adaptcal_data import datasets
+
+    for t in datasets.TASKS.values():
+        d = info[t.flag]
+        assert d["n_channels"] == t.n_channels and d["n_samples"] == t.n_samples and d["license"] == t.license
+        assert d["MD5_224"] == t.md5_224 and d["url_224"] == t.url_224
+        assert tuple(d["label"][str(k)] for k in range(len(d["label"]))) == t.labels
+    assert datasets.get("organa").n_samples["train"] == 34561
