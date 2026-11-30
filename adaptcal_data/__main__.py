@@ -27,6 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("build", "Build deterministic 64x64 Parquet artefacts, side-cars, and manifest."),
         ("verify", "Rebuild from the official inputs and compare every digest with the manifest."),
         ("audit", "Report duplicate and near-duplicate statistics from the manifest."),
+        ("fidelity", "Compare corruption statistics with the officially released corrupted test sets."),
     ):
         sp = sub.add_parser(name, help=help_text)
         sp.add_argument("--cache", default="~/adaptcal-data/cache", help="Input download cache directory.")
@@ -139,6 +140,22 @@ def cmd_audit(args, out: str) -> int:
     return 0
 
 
+def cmd_fidelity(args, out: str) -> int:
+    from adaptcal_data import build, fidelity
+
+    manifest = _load_manifest(out)
+    results = manifest.setdefault("fidelity", {})
+    ok = True
+    for name in args.datasets or ("retina", "breast"):
+        task = fidelity.BREAST if name in ("breast", "breastmnist") else datasets.get(name)
+        res = fidelity.check(task, args.cache, log=lambda m: print(m, flush=True))
+        results[task.flag] = res
+        ok &= res["passed"]
+        print(f"{task.flag}: {'passed' if res['passed'] else 'FAILED'}", flush=True)
+        build.dump_json(manifest, _manifest_path(out))
+    return 0 if ok else 1
+
+
 def cmd_info(args, out: str) -> int:
     for t in _tasks(args.datasets):
         print(f"{t.task_id:7s} {t.flag:12s} K={t.n_classes:2d} C={t.n_channels} {t.n_samples} {t.license} {t.url_224}")
@@ -160,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     out = os.path.expanduser(args.out)
     os.makedirs(out, exist_ok=True)
     return {"info": cmd_info, "download": cmd_download, "build": cmd_build, "verify": cmd_verify,
-            "audit": cmd_audit}[args.command](args, out)
+            "audit": cmd_audit, "fidelity": cmd_fidelity}[args.command](args, out)
 
 
 if __name__ == "__main__":

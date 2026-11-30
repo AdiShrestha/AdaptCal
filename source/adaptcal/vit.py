@@ -42,8 +42,8 @@ class Embeddings(nn.Module):
             return
         cls_pos, patch_pos = pos[:, :1], pos[:, 1:]
         patch_pos = patch_pos.reshape(1, old, old, WIDTH).permute(0, 3, 1, 2)
-        patch_pos = F.interpolate(patch_pos.to(torch.float32), size=(grid, grid), mode="bicubic", align_corners=False,
-                                  antialias=True).to(pos.dtype)
+        patch_pos = F.interpolate(patch_pos.to(torch.float32), size=(grid, grid), mode="bicubic",
+                                  align_corners=False).to(pos.dtype)
         patch_pos = patch_pos.permute(0, 2, 3, 1).reshape(1, grid * grid, WIDTH)
         self.position_embeddings = nn.Parameter(torch.cat([cls_pos, patch_pos], dim=1).contiguous())
 
