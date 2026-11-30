@@ -7,7 +7,11 @@ relies on relative imports, on `from adaptcal import <module>` (which reaches on
 dynamic imports. These tests compute that closure the same way and reject every pattern that would break it.
 """
 import ast
+import json
+import shutil
+import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -76,7 +80,8 @@ def violations(entry: Path, source_dir: Path) -> list[str]:
 
 
 def entry_points(source_dir: Path) -> list[Path]:
-    return sorted(source_dir.glob('arm_*.py')) + ([source_dir / 'featurize.py'] if (source_dir / 'featurize.py').is_file() else [])
+    featurizer = [source_dir / 'featurize.py'] if (source_dir / 'featurize.py').is_file() else []
+    return sorted(source_dir.glob('arm_*.py')) + featurizer
 
 
 # ---------------------------------------------------------------------------------------------- the real tree
@@ -90,6 +95,44 @@ def test_entry_point_closure(entry):
     if entry is None:
         pytest.skip('no run entry points yet')
     assert violations(entry, SOURCE) == []
+
+
+def _isolated_import(entry: Path, source_dir: Path, tmp_path: Path) -> subprocess.CompletedProcess:
+    """Copy only the statically staged closure into a temp folder and import the entry point under `-I -S -B`."""
+    source_dir = source_dir.resolve()
+    staged_dir = tmp_path / 'staged_code'
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    for mod in staged_closure(entry, source_dir):
+        rel = mod.relative_to(source_dir)
+        dst = staged_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(mod, dst)
+    candidate = Path(sys.executable).parent.parent
+    variables = {'base': str(candidate), 'platbase': str(candidate)} if (candidate / 'pyvenv.cfg').is_file() else None
+    scheme = 'venv' if variables is not None else sysconfig.get_default_scheme()
+    paths = sysconfig.get_paths(scheme=scheme, vars=variables)
+    site_dirs = sorted({paths['purelib'], paths['platlib']})
+    boot = (
+        'import json, runpy, sys; '
+        'sys.path.extend(json.loads(sys.argv[1])); '
+        'sys.path.insert(0, sys.argv[2]); '
+        'runpy.run_path(sys.argv[3], run_name="__isolated_import_check__")'
+    )
+    entry_copy = staged_dir / entry.resolve().relative_to(source_dir)
+    return subprocess.run(
+        [sys.executable, '-I', '-S', '-B', '-c', boot, json.dumps(site_dirs), str(staged_dir), str(entry_copy)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize('entry', entry_points(SOURCE) or [None], ids=lambda p: p.name if p else 'no-entry-points-yet')
+def test_entry_point_isolated_import(entry, tmp_path):
+    if entry is None:
+        pytest.skip('no run entry points yet')
+    proc = _isolated_import(entry, SOURCE, tmp_path)
+    assert proc.returncode == 0, f'{entry.name} failed isolated import:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}'
 
 
 def test_every_package_module_obeys_the_rules():
@@ -117,6 +160,20 @@ def test_absolute_imports_are_followed_transitively(tmp_path):
     staged = {p.name for p in staged_closure(src / 'arm_x.py', src)}
     assert staged == {'arm_x.py', 'train.py', 'vit.py'}
     assert violations(src / 'arm_x.py', src) == []
+
+
+def test_isolated_import_subprocess(tmp_path):
+    src = _tree(tmp_path / 'ok', {'arm_x.py': 'from adaptcal.train import main\n',
+                                  'adaptcal/train.py': 'import json\nfrom adaptcal.helper import val\nmain = lambda: val\n',
+                                  'adaptcal/helper.py': 'val = 42\n'})
+    proc = _isolated_import(src / 'arm_x.py', src, tmp_path / 'iso_ok')
+    assert proc.returncode == 0, proc.stderr
+
+    # A module imported via `from adaptcal import helper` is not staged and must fail in the isolated subprocess.
+    bad = _tree(tmp_path / 'bad', {'arm_x.py': 'from adaptcal import helper\n',
+                                   'adaptcal/helper.py': 'val = 42\n'})
+    proc_bad = _isolated_import(bad / 'arm_x.py', bad, tmp_path / 'iso_bad')
+    assert proc_bad.returncode != 0
 
 
 @pytest.mark.parametrize('code, fragment', [
