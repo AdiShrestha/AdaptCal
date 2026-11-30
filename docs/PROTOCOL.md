@@ -1,6 +1,6 @@
 # AdaptCal protocol: data, corruption, models, training and calibration
 
-Version 0.4 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
+Version 0.5 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
 model is evaluated on held-out test images. A rule may change only through a dated entry in the change log at the end,
 made before that point.
 
@@ -13,7 +13,7 @@ Seven MedMNIST+ multiclass tasks, each using its **official label set** (class i
 | Task id | MedMNIST+ dataset | Modality | Channels | K |
 |---|---|---|---|---|
 | `path` | PathMNIST | colorectal histology (H&E) | RGB | 9 |
-| `derma` | DermaMNIST (leakage-corrected partitions if their licence and semantics verify; otherwise official, disclosed) | dermatoscopy | RGB | 7 |
+| `derma` | DermaMNIST, leakage-corrected partitions (same 10,015 images, re-partitioned to remove same-lesion leakage across partitions; labels verified image-by-image against the original release) | dermatoscopy | RGB | 7 |
 | `blood` | BloodMNIST | peripheral blood smear | RGB | 8 |
 | `retina` | RetinaMNIST | colour fundus (diabetic-retinopathy grade 0–4, treated as nominal) | RGB | 5 |
 | `oct` | OCTMNIST | retinal OCT | grey | 4 |
@@ -48,11 +48,16 @@ Within each class, take the first *q_k* images in hash order.
 | training | official train | `fit` | min(1,999, \|train\|) | every class present |
 | model selection | official val | `sel` | min(1,000, \|val\|) | every class present |
 | evaluation, half A | official test (eligible, §6) | `test` | N_A = min(300, ⌊\|eligible\| / 2⌋) | first q^A_k per class in hash order; every class present |
-| evaluation, half B (reserve) | official test (eligible) | `test` | N_B = min(500, \|eligible\| − N_A) | the next q^B_k per class, disjoint from A; every class present |
+| evaluation, half B (reserve) | official test (eligible) | `test` | N_B = min(500, \|eligible\| − N_A) | q^B = quota(N_B, n_k − q^A_k) over the eligible images left after half A; the next q^B_k per class in hash order, disjoint from A; every class present |
 | engineering rehearsal (BloodMNIST only) | official train minus the training allocation and minus duplicate-excluded images | `s0fit`, `s0sel`, `s0test` | 1,999 / 500 / 300 | drawn in that order, mutually disjoint |
 
 If any class has fewer than two eligible test images, or any allocation would miss a class, the build stops with an
 error instead of silently changing the protocol.
+
+For DermaMNIST, "official" splits are the partitions of the leakage-corrected release (train 8,215 / val 573 /
+test 1,227), and *d* = `dermamnist_corrected` in every hash key. Before use, every corrected image is matched to its
+counterpart in the original release by exact pixel identity; the build stops unless every image matches exactly once
+and carries the same label.
 
 **Image identifiers.** `image_uid = "{official_split}-{i:06d}"` (for example `train-000123`). All six versions of a
 test image (§4) share their base image's identifier.
@@ -89,8 +94,9 @@ arrays do not fit in memory.
   and then rendered (§3).
 - Corrupted images are **never** used for training, tuning, early stopping, temperature fitting or model selection.
 - **Fidelity check:** for RetinaMNIST and one other small task, compare API output statistics with the officially
-  released corrupted test sets: identical parameter tables, and a per-corruption mean absolute difference from clean
-  within ±10 % of the reference.
+  released corrupted test sets: the same corruption set and API version (the release publishes no parameter tables;
+  the parameters used are recorded in the manifest), and a per-corruption mean absolute difference from clean within
+  ±10 % of the reference.
 
 Corruption lists per task are copied verbatim from the API into the manifest. The API (`medmnistc` 0.1.0) defines sets
 for all seven tasks: 8 corruptions for TissueMNIST and 13 for OrganAMNIST, plus the published sets for the others.
@@ -152,6 +158,7 @@ hash. Resolutions: 0, 1e-6, 1e-3. The rate is also reported for clean evaluation
 - `adaptcal_<flag>_64_s1.parquet` and `_s1_rowmeta.csv`: training, model selection, half A (× 6 versions).
 - `adaptcal_<flag>_64_b.parquet` and `_b_rowmeta.csv`: training, model selection, half B (× 6 versions).
 - `adaptcal_bloodmnist_64_s0.parquet` and `_s0_rowmeta.csv`: the rehearsal partition (§2).
+- For DermaMNIST the flag in file names is `dermamnist_corrected`.
 
 ### 7.2 Rebuild guarantee
 `python -m adaptcal_data build` followed by `python -m adaptcal_data verify` recomputes every SHA-256 from the official
@@ -162,7 +169,8 @@ reports any version difference before comparing digests.
 ### 7.3 `MANIFEST.json`
 Inputs (URL, publisher MD5, SHA-256, bytes), outputs (SHA-256, bytes, rows, columns, per-split per-class counts,
 `created_by`), the environment (Python and every library version), the selection parameters, corruption lists and
-parameters, the duplicate audit, fidelity-check results and the SHA-256 of the allocation table.
+parameters, the duplicate audit, fidelity-check results and the SHA-256 of the allocation table. The manifest is
+byte-identical across builds; build timings go to a separate `BUILD_LOG.json`, which is not part of the record.
 
 ---
 
@@ -183,8 +191,9 @@ DINOv2 ViT-S/14 (`facebook/dinov2-small`, `model.safetensors`, Apache-2.0, SHA-2
 `scripts/fetch_weights.py`): width 384, depth 12, 6 heads, MLP 1,536, learned layer-scale, LayerNorm ε = 1e-6, GELU, no
 register tokens. A compact PyTorch module uses the same parameter names as the reference `Dinov2Model` (separate query,
 key and value projections). Positional embeddings are interpolated once, at build time, from the pretrained grid to 8×8,
-with the reference implementation's interpolation. A reference check must show max |Δ| < 1e-5 against the reference
-implementation's CLS output on 16 random 112 px images. **Head input:** final-LayerNorm CLS token concatenated with the
+by bicubic interpolation with `align_corners=False` and no antialiasing (the original DINOv2 behaviour). A reference
+check against `transformers` 4.57.6 must show max |Δ| < 1e-5 on the CLS output and the mean patch token for 16 random
+112 px images. **Head input:** final-LayerNorm CLS token concatenated with the
 mean of the 64 patch tokens (768 values) → linear layer → K logits.
 
 ## 10. Adaptation variants
@@ -214,9 +223,9 @@ parameters receive gradients and whether temperature scaling is applied.
   Each epoch reshuffles, so no row is systematically excluded.
 - The unused mask token of the pretrained checkpoint is loaded but never trained (no gradient, not in any optimiser
   group) in every variant, including full fine-tuning.
-- **Inner hold-out:** 15 % of the training rows, stratified by class with a seeded generator. Every class with ≥ 2 rows
-  contributes ≥ 1 row to the hold-out and keeps ≥ 1 for training; a class with a single row stays in training. The
-  hold-out uses clean training images only.
+- **Inner hold-out:** about 15 % of the training rows, stratified by class: a class with *n* ≥ 2 rows contributes
+  min(*n* − 1, max(1, ⌊0.15 *n* + 0.5⌋)) rows, chosen by a seeded permutation; a class with a single row stays in
+  training. The hold-out uses clean training images only.
 - At steps 100, 200, …, 1,500 (never at step 0), compute hold-out NLL (T = 1). An evaluation improves only if its NLL
   is strictly lower than the best so far. Keep the parameters of the best evaluation; stop after 3 consecutive
   evaluations without improvement, or after the evaluation at step 1,500; restore the best parameters.
@@ -280,3 +289,7 @@ Descriptors that are constant on a task's training rows are removed, together wi
   API's augmentation mode; at fixed severities the mask comes from the corruption object's generator, now seeded per
   call. Pinned the calling convention (RGB conversion, grey restored with `convert('L')`, API severity index *k* − 1)
   and the full list of seeded random sources (§4). Corruption outputs must be uint8 (asserted, not converted; §3).
+- 0.5 (2026-11-30, before any model saw evaluation data): DermaMNIST uses the leakage-corrected partitions with
+  image-by-image label verification (§1–2, §7.1); fixed the half-B quota base (§2), the inner hold-out rounding (§11) and
+  the positional-embedding interpolation (§9); clarified the fidelity criterion (§4); the manifest is byte-stable, with
+  timings in a separate build log (§7.3).
