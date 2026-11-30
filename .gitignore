@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Large or derived artefacts: rebuilt deterministically by scripts, never committed
+downloads/
+outputs/
+*.npz
+*.parquet
+*.safetensors
+*.pt
+*.pth
+source/weights/

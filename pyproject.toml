@@ -1,0 +1,17 @@
+[project]
+name = "adaptcal"
+version = "0.1.0"
+description = "Calibration and corruption robustness of linear probing, BitFit, LoRA and full fine-tuning on MedMNIST+ multiclass tasks"
+requires-python = ">=3.12"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 130
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
