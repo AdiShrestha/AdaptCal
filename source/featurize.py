@@ -28,7 +28,6 @@ DROP: dict[str, tuple[str, ...]] = {
         "hc_grad_11",
     ),
     "derma": (
-        "hc_grad_06",
         "hc_grad_07",
         "hc_grad_08",
         "hc_grad_09",
