@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-ZENODO_224 = "https://zenodo.org/records/10519652/files/{flag}_224.npz?download=1"
+ZENODO_224 = "https://zenodo.org/records/{record}/files/{flag}_224.npz?download=1"
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,8 @@ class Task:
     license: str
     md5_224: str
     labels: tuple
+    record: str = "10519652"
+    api_flag: str | None = None
 
     @property
     def n_classes(self) -> int:
@@ -29,7 +31,11 @@ class Task:
 
     @property
     def url_224(self) -> str:
-        return ZENODO_224.format(flag=self.flag)
+        return ZENODO_224.format(record=self.record, flag=self.flag)
+
+    @property
+    def corruption_flag(self) -> str:
+        return self.api_flag or self.flag
 
     @property
     def file_name(self) -> str:
@@ -68,7 +74,12 @@ TASKS: dict[str, Task] = {
     )
 }
 
-BY_FLAG = {t.flag: t for t in TASKS.values()}
+ORIGINAL_DERMA = TASKS["derma"]
+TASKS["derma"] = replace(ORIGINAL_DERMA, flag="dermamnist_corrected", api_flag="dermamnist", record="12739457",
+                         n_samples={"train": 8215, "val": 573, "test": 1227},
+                         md5_224="84920fb70c83b234c295b6f0d4ae2bc0")
+
+BY_FLAG = {t.flag: t for t in (*TASKS.values(), ORIGINAL_DERMA)}
 
 
 def get(name: str) -> Task:

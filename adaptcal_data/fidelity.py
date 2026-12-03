@@ -7,6 +7,7 @@ the released reference set and for this package's calls into the same API; they 
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 import zipfile
 
@@ -64,6 +65,8 @@ def check(task: Task, cache: str, log=print) -> dict:
             name = os.path.basename(m)[:-4]
             if name not in api:
                 continue
+            if shutil.disk_usage(tmp).free - zf.getinfo(m).file_size < download.FREE_FLOOR:
+                raise OSError(f"extracting {m} would leave less than 20 GiB free")
             local = zf.extract(m, tmp)
             labels = read_small(local, "test_labels")
             if len(labels) != 5 * n:

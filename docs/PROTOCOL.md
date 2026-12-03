@@ -1,6 +1,6 @@
 # AdaptCal protocol: data, corruption, models, training and calibration
 
-Version 0.5 (30 November 2026). Methods document for the code in this repository. Every rule below is fixed before any
+Version 0.6 (3 December 2026). Methods document for the code in this repository. Every rule below is fixed before any
 model is evaluated on held-out test images. A rule may change only through a dated entry in the change log at the end,
 made before that point.
 
@@ -13,15 +13,17 @@ Seven MedMNIST+ multiclass tasks, each using its **official label set** (class i
 | Task id | MedMNIST+ dataset | Modality | Channels | K |
 |---|---|---|---|---|
 | `path` | PathMNIST | colorectal histology (H&E) | RGB | 9 |
-| `derma` | DermaMNIST, leakage-corrected partitions (same 10,015 images, re-partitioned to remove same-lesion leakage across partitions; labels verified image-by-image against the original release) | dermatoscopy | RGB | 7 |
+| `derma` | DermaMNIST, leakage-corrected partitions (10,015 published images in lesion-disjoint partitions, with labels checked against the publisher metadata) | dermatoscopy | RGB | 7 |
 | `blood` | BloodMNIST | peripheral blood smear | RGB | 8 |
 | `retina` | RetinaMNIST | colour fundus (diabetic-retinopathy grade 0–4, treated as nominal) | RGB | 5 |
 | `oct` | OCTMNIST | retinal OCT | grey | 4 |
 | `tissue` | TissueMNIST | kidney-cortex microscopy | grey | 8 |
 | `organa` | OrganAMNIST | abdominal CT, axial | grey | 11 |
 
-Counts, label names, licences and checksums are read from the `medmnist` package `INFO` dictionary and recorded in the
-manifest (§7.3). Labels are stored as int64 class indices.
+The manifest records the release counts, label names, licences and checksums (§7.3). The original releases use the
+`medmnist` package `INFO` metadata. Corrected DermaMNIST uses Zenodo version 1.1 (record 12739457), with the class
+indices verified against its publisher metadata (§2). The NPZ images are licensed CC BY-NC 4.0 and the CSV CC BY 4.0. Labels are stored
+as int64 class indices.
 
 ## 2. Partitions and subset selection
 
@@ -55,9 +57,15 @@ If any class has fewer than two eligible test images, or any allocation would mi
 error instead of silently changing the protocol.
 
 For DermaMNIST, "official" splits are the partitions of the leakage-corrected release (train 8,215 / val 573 /
-test 1,227), and *d* = `dermamnist_corrected` in every hash key. Before use, every corrected image is matched to its
-counterpart in the original release by exact pixel identity; the build stops unless every image matches exactly once
-and carries the same label.
+test 1,227), and *d* = `dermamnist_corrected` in every hash key. The corruption definitions come from the
+`dermamnist` MedMNIST-C registry. The publisher generated the corrected 224 px archive by resizing source JPEGs
+with bicubic interpolation. Before resampling to 64 px, check the corrected NPZ and its `DermaMNIST-C.csv` against
+their pinned byte sizes and digests. Verify archive members, shapes and dtypes, exactly 10,015 unique image IDs,
+nonempty image and lesion IDs, lesion-disjoint splits and elementwise label agreement in publisher CSV order within
+each split. The publisher mapping is akiec, bcc, bkl, df, mel, nv and vasc in class-index order. The checks establish
+integrity and ordered label agreement within that release. Cross-release pixel identity was assessed separately and
+yielded zero exact matches at 224 px. The CSV is used for verification only.
+[Pinned creation notebook](https://github.com/kakumarabhishek/Corrected-Skin-Image-Datasets/blob/ac655ac5a5b93264c57d69d6d520778d915bfc89/DermaMNIST/DermaMNIST_Analysis/CreateNPZfromCSV.ipynb).
 
 **Image identifiers.** `image_uid = "{official_split}-{i:06d}"` (for example `train-000123`). All six versions of a
 test image (§4) share their base image's identifier.
@@ -147,10 +155,11 @@ All official images of each task are rendered to 64 px and hashed (SHA-256 of th
 task in any split. Counts of excluded images are reported in the manifest.
 
 **Near-duplicate rates** are reported per artefact, as the share of evaluation rows (all six versions) whose quantised
-pixel vector also occurs among the artefact's training + model-selection rows. Each pixel column *j* is divided by its
-inter-quartile range over the training + model-selection rows (1 where that range is 0), multiplied by the resolution
-*r* and rounded (no rounding at *r* = 0, i.e. exact bytes). The rows are then hashed with a fixed 64-bit column-mixing
-hash. Resolutions: 0, 1e-6, 1e-3. The rate is also reported for clean evaluation rows only.
+pixel vector also occurs among the artefact's training + model-selection rows. For positive resolution *r*, quantise
+each pixel *x* in column *j* as `round(x / (IQR_j * r))`, where `IQR_j` is the interquartile range over the training +
+model-selection rows, with 1 substituted for a zero range. Hash the quantised rows with a fixed 64-bit column-mixing
+hash. At *r* = 0, hash the exact pixel values without quantisation. Resolutions are 0, 1e-6 and 1e-3. The rate is also
+reported for clean evaluation rows only.
 
 ## 7. Package outputs
 
@@ -161,13 +170,16 @@ hash. Resolutions: 0, 1e-6, 1e-3. The rate is also reported for clean evaluation
 - For DermaMNIST the flag in file names is `dermamnist_corrected`.
 
 ### 7.2 Rebuild guarantee
-`python -m adaptcal_data build` followed by `python -m adaptcal_data verify` recomputes every SHA-256 from the official
-inputs in a pinned environment. A second build must reproduce every digest exactly. Byte-identical reproduction by a
-third party requires the same conversion environment (`envs/convert.lock`) **and** the same ImageMagick version. `verify`
-reports any version difference before comparing digests.
+`python -m adaptcal_data build` followed by `python -m adaptcal_data verify` recomputes every SHA-256 from the release
+inputs in the pinned environment. Verification includes the output files, both fidelity results and the complete
+manifest. `build --out <first> --second-out <second>` builds one task at a time into two fresh trees, verifies the
+payloads in both and compares their complete manifests. `verify --datasets <task> [...]` checks the selected task
+entries and their files. Byte-identical reproduction requires the pinned conversion environment (`envs/convert.lock`)
+and the same ImageMagick build.
 
 ### 7.3 `MANIFEST.json`
-Inputs (URL, publisher MD5, SHA-256, bytes), outputs (SHA-256, bytes, rows, columns, per-split per-class counts,
+Inputs (URL, publisher MD5, SHA-256, bytes, including the corrected DermaMNIST NPZ, publisher CSV and aggregate verification evidence),
+outputs (SHA-256, bytes, rows, columns, per-split per-class counts,
 `created_by`), the environment (Python and every library version), the selection parameters, corruption lists and
 parameters, the duplicate audit, fidelity-check results and the SHA-256 of the allocation table. The manifest is
 byte-identical across builds; build timings go to a separate `BUILD_LOG.json`, which is not part of the record.
@@ -211,6 +223,10 @@ parameters receive gradients and whether temperature scaling is applied.
 
 ## 11. Optimisation
 
+During the pilot, models train on the clean fit table. Clean model-selection rows determine the learning rate from
+the fixed grid. After the configuration is fixed, the final refit uses the combined clean fit and model-selection
+table.
+
 - Loss: cross-entropy on K logits, **no class weights, no label smoothing**.
 - AdamW (β = 0.9, 0.999; ε = 1e-8). Weight decay 0.05 on weight matrices and convolution kernels (head weight, LoRA A,
   backbone matrices under `full_ft`); 0 on biases, LayerNorm parameters, layer-scale, CLS token, positional embeddings
@@ -223,7 +239,7 @@ parameters receive gradients and whether temperature scaling is applied.
   Each epoch reshuffles, so no row is systematically excluded.
 - The unused mask token of the pretrained checkpoint is loaded but never trained (no gradient, not in any optimiser
   group) in every variant, including full fine-tuning.
-- **Inner hold-out:** about 15 % of the training rows, stratified by class: a class with *n* ≥ 2 rows contributes
+- **Inner hold-out:** about 15 % of the clean training table supplied to each invocation, stratified by class: a class with *n* ≥ 2 rows contributes
   min(*n* − 1, max(1, ⌊0.15 *n* + 0.5⌋)) rows, chosen by a seeded permutation; a class with a single row stays in
   training. The hold-out uses clean training images only.
 - At steps 100, 200, …, 1,500 (never at step 0), compute hold-out NLL (T = 1). An evaluation improves only if its NLL
@@ -232,7 +248,8 @@ parameters receive gradients and whether temperature scaling is applied.
 
 ## 12. Temperature scaling
 
-One scalar *T* minimising the hold-out mean NLL of softmax(z/T), searched over u = log T ∈ [−3, 3] by golden-section
+One scalar *T* minimises the mean NLL of softmax(z/T) on the same clean inner hold-out used for stopping in that
+invocation. It is searched over u = log T ∈ [−3, 3] by golden-section
 search in float64 (tolerance 1e-6 in u, at most 200 iterations; deterministic, no external optimiser). `lora_no_ts`
 uses T = 1.
 
@@ -271,8 +288,9 @@ Descriptors that are constant on a task's training rows are removed, together wi
   thread count, max |Δp| < 1e-6 is required and documented.
 
 ## 16. What is never done
-- No training, tuning, early stopping or temperature fitting on corrupted images, on model-selection images or on test
-  images.
+- Training, early stopping and temperature fitting use the clean rows available in each stage (§11–12). The pilot
+  chooses the fixed-grid learning rate on clean model-selection rows. Evaluation rows are reserved for evaluation.
+- Development outside the study uses official-train images or synthetic fixtures.
 - No learning-rate search beyond the three fixed values per variant.
 - No inspection of test-set predictions or labels before the analysis plan is final.
 
@@ -293,3 +311,6 @@ Descriptors that are constant on a task's training rows are removed, together wi
   image-by-image label verification (§1–2, §7.1); fixed the half-B quota base (§2), the inner hold-out rounding (§11) and
   the positional-embedding interpolation (§9); clarified the fidelity criterion (§4); the manifest is byte-stable, with
   timings in a separate build log (§7.3).
+- 0.6 (2026-12-03, before any model saw evaluation data): enforce rotation within each allocation (§4) and verify
+  the corrected DermaMNIST NPZ against its published metadata (§2). Correct the duplicate
+  quantisation formula (§6), and clarify pilot and refit training scopes and the per-invocation hold-out (§11–12, §16).

@@ -250,9 +250,152 @@ def test_task_table_matches_medmnist_info():
     info = pytest.importorskip("medmnist.info").INFO
     from adaptcal_data import datasets
 
-    for t in datasets.TASKS.values():
+    originals = [datasets.ORIGINAL_DERMA if t.task_id == "derma" else t for t in datasets.TASKS.values()]
+    for t in originals:
         d = info[t.flag]
         assert d["n_channels"] == t.n_channels and d["n_samples"] == t.n_samples and d["license"] == t.license
         assert d["MD5_224"] == t.md5_224 and d["url_224"] == t.url_224
         assert tuple(d["label"][str(k)] for k in range(len(d["label"]))) == t.labels
     assert datasets.get("organa").n_samples["train"] == 34561
+
+
+@pytest.mark.skipif(not HAS_API, reason="build path requires the MedMNIST-C conversion dependencies")
+def test_build_rotates_each_half_independently(tmp_path, monkeypatch):
+    import csv
+
+    from adaptcal_data import build, corrupt
+    from adaptcal_data.datasets import Task
+
+    task = Task("fixture", "fixture", 1, {"train": 2, "val": 2, "test": 64}, "fixture", "", ("zero", "one"))
+    labels = {s: np.arange(n, dtype=np.int64) % 2 for s, n in task.n_samples.items()}
+    npz = tmp_path / "fixture.npz"
+    images = {s: np.broadcast_to(np.arange(n, dtype=np.uint8)[:, None, None] + 64 * j, (n, 224, 224))
+              for j, (s, n) in enumerate(task.n_samples.items(), start=1)}
+    np.savez(npz, **{f"{s}_images": pixels for s, pixels in images.items()},
+             **{f"{s}_labels": y for s, y in labels.items()})
+    names = [f"corruption_{i}" for i in range(7)]
+    emitted = {}
+
+    def capture(out, stem, rows, _task):
+        sidecar = write.rowmeta_bytes(write.sort_rows(rows)).decode()
+        emitted[stem.rsplit("_", 1)[-1]] = list(csv.DictReader(io.StringIO(sidecar)))
+        return {}
+
+    def apply(flag, pixels, name, severity, seed):
+        assert seed == selection.call_seed(flag, int(pixels[0, 0]) - 192, name, severity)
+        return pixels
+
+    monkeypatch.setattr(corrupt, "corruption_names", lambda _: names)
+    monkeypatch.setattr(corrupt, "corruption_table", lambda _: {})
+    monkeypatch.setattr(corrupt, "apply", apply)
+    monkeypatch.setattr(build, "write_artifact", capture)
+    a, b, other = np.arange(16), np.arange(16, 32), np.arange(32, 48)
+
+    def run(half_a, half_b):
+        monkeypatch.setattr(selection, "test_halves", lambda *args: (half_a, half_b))
+        build.build_task(task, npz, tmp_path, log=lambda _: None)
+        for artifact, allocation, indices in (("s1", "test_a", half_a), ("b", "test_b", half_b)):
+            rank_order = sorted(indices.tolist(), key=lambda i: selection.h("rot", task.flag, i))
+            expected = {(i, severity): ("none" if severity == 0 else names[(rank + severity - 1) % len(names)])
+                        for rank, i in enumerate(rank_order) for severity in range(6)}
+            actual = {(int(row["official_index"]), int(row["severity"])): row["corruption"]
+                      for row in emitted[artifact] if row["allocation"] == allocation}
+            assert actual == expected
+        return emitted.copy()
+
+    original = run(a, b)
+    assert run(a, other)["s1"] == original["s1"]
+    assert run(other, b)["b"] == original["b"]
+
+
+@pytest.mark.parametrize(("change", "error"), [
+    (None, None),
+    ("label_order", "ordered label mismatches"),
+    ("shared_lesion", "lesion spanning splits"),
+    ("duplicate_image", "unique image IDs"),
+    ("bad_split", "invalid split"),
+    ("short_split", "metadata rows"),
+])
+def test_derma_publisher_order_and_ids(tmp_path, change, error):
+    from adaptcal_data.derma import verify_metadata
+
+    rows = [["i0", "l0", "akiec", "train"], ["i2", "l1", "bkl", "val"],
+            ["i1", "l0", "bcc", "train"], ["i3", "l2", "vasc", "test"]]
+    labels = {"train": np.array([0, 1]), "val": np.array([2]), "test": np.array([6])}
+    if change == "label_order":
+        labels["train"] = labels["train"][::-1]
+    elif change == "shared_lesion":
+        rows[-1][1] = "l0"
+    elif change == "duplicate_image":
+        rows[-1][0] = "i0"
+    elif change == "bad_split":
+        rows[-1][-1] = "validation"
+    elif change == "short_split":
+        rows.pop()
+    path = tmp_path / "metadata.csv"
+    path.write_text("image_id,lesion_id,dx,split\n" + "\n".join(",".join(row) for row in rows))
+    if error:
+        with pytest.raises(ValueError, match=error):
+            verify_metadata(path, labels)
+    else:
+        evidence = verify_metadata(path, labels)
+        assert evidence["matched_labels"] == {"train": 2, "val": 1, "test": 1}
+        assert evidence["image_ids"] == 4 and evidence["lesion_ids"] == 3
+
+
+def test_derma_archive_requires_exact_members_and_shapes(tmp_path):
+    from adaptcal_data.derma import verify_arrays
+
+    counts = {"train": 2, "val": 1, "test": 1}
+    arrays = {f"{s}_{kind}": np.zeros((n, 224, 224, 3) if kind == "images" else (n, 1), dtype=np.uint8)
+              for s, n in counts.items() for kind in ("images", "labels")}
+    path = tmp_path / "corrected.npz"
+    np.savez(path, **arrays)
+    verify_arrays(path, counts)
+    np.savez(path, **arrays, validation_labels=arrays["val_labels"])
+    with pytest.raises(ValueError, match="exactly one image and label array per split"):
+        verify_arrays(path, counts)
+    arrays["test_images"] = arrays["test_images"][:, :, :, 0]
+    np.savez(path, **arrays)
+    with pytest.raises(ValueError, match="test_images"):
+        verify_arrays(path, counts)
+
+
+@pytest.mark.skipif(not HAS_API, reason="manifest verification requires the MedMNIST-C conversion dependencies")
+def test_manifest_rejects_changed_metadata_and_combined_table(tmp_path):
+    import copy
+    import hashlib
+
+    from adaptcal_data import manifest
+    from adaptcal_data.__main__ import _verify_pair
+
+    env = {"python": "pinned"}
+    baseline = manifest.new(env)
+    a, b = tmp_path / "a", tmp_path / "b"
+    for root, flags in ((a, ["bloodmnist", "retinamnist"]), (b, ["retinamnist", "bloodmnist"])):
+        root.mkdir()
+        record = copy.deepcopy(baseline)
+        for flag in flags:
+            name = f"adaptcal_{flag}_allocation.csv"
+            data = f"flag,official_split,official_index,allocation\n{flag},train,1,fit\n".encode()
+            (root / name).write_bytes(data)
+            record["tasks"][flag] = {
+                "license": "pinned", "artifacts": {},
+                "allocation": {"name": name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)},
+            }
+        manifest.write_record(root, record)
+    _verify_pair(a, b)
+
+    record["tasks"]["bloodmnist"]["license"] = "altered"
+    manifest.write_record(b, record)
+    with pytest.raises(ValueError, match="bloodmnist: rebuilt manifest fields differ: license"):
+        _verify_pair(a, b)
+    record["tasks"]["bloodmnist"]["license"] = "pinned"
+    record["notes"]["rotation"] = "altered"
+    manifest.write_record(b, record)
+    with pytest.raises(ValueError, match="rebuilt manifest differs: notes"):
+        _verify_pair(a, b)
+    manifest.write_record(b, baseline | {"tasks": record["tasks"]})
+    (b / "adaptcal_allocation.csv").write_text("altered")
+    with pytest.raises(ValueError, match="adaptcal_allocation.csv: missing or altered"):
+        _verify_pair(a, b)

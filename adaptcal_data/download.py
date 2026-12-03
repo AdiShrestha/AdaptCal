@@ -36,30 +36,40 @@ def remote_size(url: str) -> int:
 
 
 def ensure_input(task: Task, cache: str, floor: int = FREE_FLOOR) -> dict:
-    """Download ``task``'s 224 px file into ``cache`` if missing, then verify its MD5. Returns its digests."""
+    """Download and verify an official image archive."""
+    return ensure_file(task.file_name, task.url_224, task.md5_224, cache, floor=floor)
+
+
+def ensure_file(name: str, url: str, md5: str, cache, *, floor: int = FREE_FLOOR,
+                sha256: str | None = None, size_bytes: int | None = None) -> dict:
+    """Fetch one release file, enforce its supplied pins and return the observed digests."""
     os.makedirs(cache, exist_ok=True)
-    final = os.path.join(cache, task.file_name)
+    final = os.path.join(cache, name)
     if not os.path.exists(final):
         part = final + ".part"
-        size = remote_size(task.url_224)
+        size = size_bytes if size_bytes is not None else remote_size(url)
         have = os.path.getsize(part) if os.path.exists(part) else 0
         free = shutil.disk_usage(cache).free
         if free - (size - have) < floor:
-            raise OSError(f"downloading {task.file_name} ({size - have} bytes) would leave less than "
+            raise OSError(f"downloading {name} ({size - have} bytes) would leave less than "
                           f"{floor / 1024**3:.0f} GiB free ({free / 1024**3:.1f} GiB free now)")
         if have < size:
             headers = {"User-Agent": USER_AGENT}
             if have:
                 headers["Range"] = f"bytes={have}-"
-            req = urllib.request.Request(task.url_224, headers=headers)
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=120) as resp, open(part, "ab" if have else "wb") as out:
-                if have and resp.status != 206:
-                    raise OSError("server ignored the range request; delete the partial file and retry")
+                if have and (resp.status != 206 or resp.headers.get("Content-Range") != f"bytes {have}-{size - 1}/{size}"):
+                    raise OSError(f"{name}: server did not return the requested byte range")
                 shutil.copyfileobj(resp, out, length=16 * 1024 * 1024)
         if os.path.getsize(part) != size:
-            raise OSError(f"{task.file_name}: incomplete download")
+            raise OSError(f"{name}: incomplete download")
         os.replace(part, final)
     d = digests(final)
-    if d["md5"] != task.md5_224:
-        raise ChecksumError(f"{task.file_name}: MD5 {d['md5']} != publisher {task.md5_224}")
-    return {"url": task.url_224, "publisher_md5": task.md5_224, **d}
+    if d["md5"] != md5:
+        raise ChecksumError(f"{name}: MD5 {d['md5']} != publisher {md5}")
+    if sha256 is not None and d["sha256"] != sha256:
+        raise ChecksumError(f"{name}: SHA-256 {d['sha256']} != pinned {sha256}")
+    if size_bytes is not None and d["bytes"] != size_bytes:
+        raise ChecksumError(f"{name}: {d['bytes']} bytes != pinned {size_bytes}")
+    return {"url": url, "publisher_md5": md5, **d}
