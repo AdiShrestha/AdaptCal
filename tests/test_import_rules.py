@@ -7,6 +7,7 @@ relies on relative imports, on `from adaptcal import <module>` (which reaches on
 dynamic imports. These tests compute that closure the same way and reject every pattern that would break it.
 """
 import ast
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -131,6 +132,17 @@ def _isolated_import(entry: Path, source_dir: Path, tmp_path: Path) -> subproces
 def test_entry_point_isolated_import(entry, tmp_path):
     if entry is None:
         pytest.skip('no run entry points yet')
+    required = set()
+    for path in staged_closure(entry, SOURCE):
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if isinstance(node, ast.Import):
+                required.update(alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                required.add(node.module.split('.')[0])
+    missing = sorted(name for name in required & (WORKER_ALLOWED_THIRD_PARTY - {PACKAGE})
+                     if importlib.util.find_spec(name) is None)
+    if missing:
+        pytest.skip(f'isolated import requires {", ".join(missing)} in this environment')
     proc = _isolated_import(entry, SOURCE, tmp_path)
     assert proc.returncode == 0, f'{entry.name} failed isolated import:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}'
 
