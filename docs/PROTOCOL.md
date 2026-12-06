@@ -1,6 +1,6 @@
 # AdaptCal protocol: data, corruption, models, training and calibration
 
-Version 0.6 (3 December 2026). Methods document for the code in this repository. Every rule below is fixed before any
+Version 0.7 (6 December 2026). Methods document for the code in this repository. Every rule below is fixed before any
 model is evaluated on held-out test images. A rule may change only through a dated entry in the change log at the end,
 made before that point.
 
@@ -49,8 +49,8 @@ Within each class, take the first *q_k* images in hash order.
 |---|---|---|---|---|
 | training | official train | `fit` | min(1,999, \|train\|) | every class present |
 | model selection | official val | `sel` | min(1,000, \|val\|) | every class present |
-| evaluation, half A | official test (eligible, §6) | `test` | N_A = min(300, ⌊\|eligible\| / 2⌋) | first q^A_k per class in hash order; every class present |
-| evaluation, half B (reserve) | official test (eligible) | `test` | N_B = min(500, \|eligible\| − N_A) | q^B = quota(N_B, n_k − q^A_k) over the eligible images left after half A; the next q^B_k per class in hash order, disjoint from A; every class present |
+| exploratory preview, half A (§17) | official test (eligible, §6) | `test` | N_A = min(300, ⌊\|eligible\| / 2⌋) | first q^A_k per class in hash order; every class present |
+| **main evaluation, half B** | official test (eligible) | `test` | N_B = min(500, \|eligible\| − N_A) | q^B = quota(N_B, n_k − q^A_k) over the eligible images left after half A; the next q^B_k per class in hash order, disjoint from A; every class present |
 | engineering rehearsal (BloodMNIST only) | official train minus the training allocation and minus duplicate-excluded images | `s0fit`, `s0sel`, `s0test` | 1,999 / 500 / 300 | drawn in that order, mutually disjoint |
 
 If any class has fewer than two eligible test images, or any allocation would miss a class, the build stops with an
@@ -292,7 +292,22 @@ Descriptors that are constant on a task's training rows are removed, together wi
   chooses the fixed-grid learning rate on clean model-selection rows. Evaluation rows are reserved for evaluation.
 - Development outside the study uses official-train images or synthetic fixtures.
 - No learning-rate search beyond the three fixed values per variant.
-- No inspection of test-set predictions or labels before the analysis plan is final.
+- No inspection of test-set predictions or labels before the analysis plan is final. The plan for the main evaluation
+  (half B) was frozen before the exploratory preview on half A (§17); half B is used for nothing except the main
+  evaluation.
+
+## 17. Exploratory preview on half A
+
+Before the main evaluation, one exploratory replication of the complete design runs on test half A: the same tasks,
+variants, fixed learning-rate grids, seeds, training loop, early stopping and temperature scaling (§8–13), with the
+learning rate chosen per task and variant on the clean model-selection rows from the three fixed values. It runs on a
+single rented GPU in fp32 (TF32 disabled, deterministic algorithms enabled), so its predictions are not expected to be
+bit-identical to CPU runs. The classical reference is tuned the same way on a CPU. Only the training, model-selection
+and half-A files are ever copied to the GPU host. Half B and its files never leave the main evaluation machine.
+
+The preview is reported as exploratory and kept separate from the main results. It cannot change the analysis plan:
+after the plan was frozen, the code and plan may change only to fix a demonstrated bug, and every such change is dated
+and disclosed here.
 
 ## Change log
 - 0.1 (2026-11-30): initial protocol.
@@ -314,3 +329,6 @@ Descriptors that are constant on a task's training rows are removed, together wi
 - 0.6 (2026-12-03, before any model saw evaluation data): enforce rotation within each allocation (§4) and verify
   the corrected DermaMNIST NPZ against its published metadata (§2). Correct the duplicate
   quantisation formula (§6), and clarify pilot and refit training scopes and the per-invocation hold-out (§11–12, §16).
+- 0.7 (2026-12-06, before any model saw evaluation data): half A becomes an openly exploratory preview, run once on a
+  rented GPU after the main analysis plan was frozen (§17); half B becomes the main evaluation and is used for nothing
+  else (§2, §16).
