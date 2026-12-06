@@ -44,7 +44,12 @@ for evaluation only, never for training, tuning or model selection.
 Under active development. No results are available yet. The analysis plan is fixed before any model is evaluated on
 held-out test images.
 
+## Licence
+
+The code in this repository is released under the Apache License 2.0 (see `LICENSE`).
+
 ## Licences of the inputs
 
-MedMNIST+ datasets are distributed under CC BY 4.0, except DermaMNIST (CC BY-NC 4.0, non-commercial). DINOv2 ViT-S/14
-weights are Apache-2.0. Derived artefacts inherit the licence of their source dataset.
+MedMNIST+ datasets are distributed under CC BY 4.0, except DermaMNIST (CC BY-NC 4.0, non-commercial; the
+leakage-corrected DermaMNIST partitions are used). DINOv2 ViT-S/14 weights are Apache-2.0. Derived data artefacts
+inherit the licence of their source dataset and are not covered by the code licence.
