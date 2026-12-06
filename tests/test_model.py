@@ -95,6 +95,7 @@ def short(monkeypatch):
     ({"state_paths": ["weights/dinov2_vits14.safetensors"]}, "absolute"),
     ({"arm": "bitfit"}, "entry point"),
     ({"device": "mps"}, "cpu"),
+    ({"device": "cuda"}, "cpu"),
 ])
 def test_request_errors(tmp_path, over, msg):
     p, _ = make_request(tmp_path, "lora", over=over)
